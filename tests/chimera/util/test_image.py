@@ -142,6 +142,11 @@ class TestImageDownload:
         finally:
             again.close()
 
+    def test_from_url_without_file_or_server(self, tmp_path):
+        # a local-only frame that was moved away: callers expect None, not an exception
+        assert Image.from_url(f"file://{tmp_path}/gone.fits,None") is None
+        assert Image.from_url(f"file://{tmp_path}/gone.fits") is None
+
     def test_download(self, tmp_path, image_server):
         served, base = image_server
         content = _serve_image(served, "abc")
