@@ -1,11 +1,11 @@
 import bz2
 import datetime as dt
 import gzip
+import http.client
 import logging
 import os
 import shutil
 import string
-import urllib.error
 import urllib.request
 import uuid
 import zipfile
@@ -157,30 +157,33 @@ class ImageUtil:
         return final_name
 
     @staticmethod
-    def download(image, out_file=None, overwrite=False, max_attempts=2):
+    def download(image, out_file=None, overwrite=False, max_attempts=2, timeout=30):
         """
         Downloads the image from imageServer http to localfile.
         :param image: Image object to download
         :param out_file: Output filename
         :param overwrite: If True, overwrites existing file
         :param max_attempts: Number of maximum attempts to download
+        :param timeout: Seconds to wait on the image server per attempt
         :return: True if ok, False otherwise
         """
         if out_file is None:
             out_file = image.filename
         if overwrite is False and os.path.exists(out_file):
             return True
-        attempts = 0
-        while attempts < max_attempts:
+        if not image.http():
+            log.warning(f"{image.filename}: no image server URL to download from")
+            return False
+        for _ in range(max_attempts):
             try:
-                response = urllib.request.urlopen(image.http())
-                content = response.recv()
-                f = open(out_file, "wb")
+                with urllib.request.urlopen(image.http(), timeout=timeout) as response:
+                    content = response.read()
+            except (OSError, http.client.HTTPException) as e:
+                log.warning(f"downloading {image.http()} failed: {e}")
+                continue
+            with open(out_file, "wb") as f:
                 f.write(content)
-                f.close()
-                return True
-            except urllib.error.URLError:
-                attempts += 1
+            return True
         return False
 
 
@@ -207,20 +210,27 @@ class Image(UserDict):
     def from_url(url, fix=False, mode="readonly"):
         url_parts = url.split(",")
         if url_parts[0].startswith("file://"):
+            http_url = None
+            if len(url_parts) >= 2 and url_parts[1].startswith("http"):
+                http_url = url_parts[1]
             # try local file first
             filename = url_parts[0][7:]
             if os.path.exists(filename):
-                return Image.from_file(filename, fix=fix, mode=mode)
+                img = Image.from_file(filename, fix=fix, mode=mode)
             # try http next
-            elif len(url_parts) >= 2 and url_parts[1].startswith("http"):
-                http_url = url_parts[1]
-                return Image.from_file(http_url, fix=fix, mode=mode)
+            elif http_url:
+                img = Image.from_file(http_url, fix=fix, mode=mode)
+            else:
+                return None
+            # keep the image server URL so url() round-trips and download() can fetch
+            img.http(http_url)
+            return img
         return None
 
     @staticmethod
     def from_file(filename, fix=False, mode="update"):
         fd = fits.open(filename, mode=mode)
-        if "http" in filename:
+        if filename.startswith(("http://", "https://")):
             filename = os.path.basename(filename)
         img = Image(filename, fd)
 
