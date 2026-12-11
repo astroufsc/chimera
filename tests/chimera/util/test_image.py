@@ -105,6 +105,10 @@ class _QuietHandler(SimpleHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+    def do_GET(self):
+        self.server.requests.append(self.path)
+        super().do_GET()
+
 
 @pytest.fixture
 def image_server(tmp_path):
@@ -113,8 +117,9 @@ def image_server(tmp_path):
     (served / "image").mkdir(parents=True)
     handler = functools.partial(_QuietHandler, directory=str(served))
     server = HTTPServer(("127.0.0.1", 0), handler)
+    server.requests = []
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    yield served, f"http://127.0.0.1:{server.server_port}"
+    yield served, f"http://127.0.0.1:{server.server_port}", server.requests
     server.shutdown()
     server.server_close()
 
@@ -148,7 +153,7 @@ class TestImageDownload:
         assert Image.from_url(f"file://{tmp_path}/gone.fits") is None
 
     def test_download(self, tmp_path, image_server):
-        served, base = image_server
+        served, base, _ = image_server
         content = _serve_image(served, "abc")
         img = Image.create(np.zeros((10, 10)), filename=str(tmp_path / "local.fits"))
         img.http(f"{base}/image/abc")
@@ -161,7 +166,7 @@ class TestImageDownload:
 
     def test_download_from_remote_camera(self, tmp_path, image_server):
         # the frame exists only on the camera's machine, so from_url must go to http
-        served, base = image_server
+        served, base, _ = image_server
         content = _serve_image(served, "abc")
         url = f"file://{tmp_path}/elsewhere/frame.fits,{base}/image/abc"
         (tmp_path / "astropy-cache").mkdir()
@@ -173,6 +178,42 @@ class TestImageDownload:
         finally:
             img.close()
         assert out.read_bytes() == content
+
+    def test_remote_frame_is_fetched_once(self, tmp_path, image_server):
+        # from_url already holds the frame: download() must not fetch it again,
+        # and nothing may pile up in astropy's download cache
+        served, base, requests = image_server
+        content = _serve_image(served, "abc")
+        cache = tmp_path / "astropy-cache"
+        cache.mkdir()
+        with set_temp_cache(cache):
+            img = Image.from_url(
+                f"file://{tmp_path}/elsewhere/frame.fits,{base}/image/abc"
+            )
+            out = tmp_path / "frame.fits"
+            try:
+                assert img["NAXIS1"] == 10
+                assert ImageUtil.download(img, out_file=str(out)) is True
+            finally:
+                img.close()
+        assert out.read_bytes() == content
+        assert requests == ["/image/abc"]
+        assert not [p for p in cache.rglob("*") if p.is_file()]
+
+    def test_from_url_times_out(self, tmp_path):
+        # a server that accepts the connection and never answers
+        silent = socket.socket()
+        silent.bind(("127.0.0.1", 0))
+        silent.listen(1)
+        url = (
+            f"file://{tmp_path}/elsewhere/frame.fits,"
+            f"http://127.0.0.1:{silent.getsockname()[1]}/image/abc"
+        )
+        try:
+            with pytest.raises(OSError):
+                Image.from_url(url, timeout=0.5)
+        finally:
+            silent.close()
 
     def test_local_path_containing_http(self, tmp_path):
         # only a URL is reduced to its basename, not a local path that mentions http
