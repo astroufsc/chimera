@@ -7,10 +7,10 @@ import urllib.parse
 import urllib.request
 from functools import cache
 
-# CDS first, then the official CfA mirror: either can be down for days
+# the CfA mirror first, as CDS answers every sim-tap request with a 404 page
 SIMBAD_TAP_URLS = (
-    "https://simbad.cds.unistra.fr/simbad/sim-tap/sync",
     "https://simbad.harvard.edu/simbad/sim-tap/sync",
+    "https://simbad.cds.unistra.fr/simbad/sim-tap/sync",
 )
 
 

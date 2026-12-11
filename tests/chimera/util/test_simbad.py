@@ -28,7 +28,13 @@ def fake_simbad(monkeypatch):
     simbad_lookup.cache_clear()
 
 
-def test_simbad_lookup_falls_back_to_the_mirror(fake_simbad):
+def test_simbad_lookup_asks_the_cfa_mirror_first(fake_simbad):
+    calls, _ = fake_simbad
+    assert simbad_lookup("Sirius")[0] == "* alf CMa"
+    assert calls == ["https://simbad.harvard.edu/simbad/sim-tap/sync"]
+
+
+def test_simbad_lookup_falls_back_to_the_next_server(fake_simbad):
     calls, fail = fake_simbad
     fail.add(SIMBAD_TAP_URLS[0])
     assert simbad_lookup("Sirius") == (
