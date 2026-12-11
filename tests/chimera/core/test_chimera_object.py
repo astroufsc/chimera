@@ -298,3 +298,24 @@ class TestChimeraObject:
         # features
         assert m.features("BaseClass")  # Minimo is a BaseClass subclass
         assert not m.features("str")  # But not a basestring subclass
+
+    def test_metadata_override_reaches_the_override_object(self):
+        class Override:
+            def get_metadata(self, request):
+                return [("OVERRIDE", request, "from the override object")]
+
+        obj = ChimeraObject()
+        proxied = []
+
+        def get_proxy(url=None):
+            proxied.append(url)
+            return Override()
+
+        obj.get_proxy = get_proxy
+
+        assert obj.get_metadata("req") == []
+        obj.set_metadata_method("/Headers/0")
+        assert obj.get_metadata("req") == [
+            ("OVERRIDE", "req", "from the override object")
+        ]
+        assert proxied == ["/Headers/0"]

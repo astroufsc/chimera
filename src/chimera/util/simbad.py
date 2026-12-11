@@ -2,9 +2,16 @@
 # SPDX-FileCopyrightText: 2006-present Paulo Henrique Silva <ph.silva@gmail.com>
 
 import json
+import urllib.error
 import urllib.parse
 import urllib.request
 from functools import cache
+
+# the CfA mirror first, as CDS answers every sim-tap request with a 404 page
+SIMBAD_TAP_URLS = (
+    "https://simbad.harvard.edu/simbad/sim-tap/sync",
+    "https://simbad.cds.unistra.fr/simbad/sim-tap/sync",
+)
 
 
 @cache
@@ -17,7 +24,6 @@ def simbad_lookup(object_name) -> tuple[str, float, float, float] | None:
     @rtype: tuple or None when not found.
     """
     # based on https://gist.github.com/daleghent/2d80fffbaef2f1614962f0ddc04bee92
-    url = "https://simbad.u-strasbg.fr/simbad/sim-tap/sync"
     query = f"""
     SELECT basic.OID, main_id, RA, DEC
     FROM basic
@@ -28,11 +34,18 @@ def simbad_lookup(object_name) -> tuple[str, float, float, float] | None:
         {"query": query, "format": "json", "lang": "ADQL", "request": "doQuery"}
     ).encode("utf-8")
 
-    req = urllib.request.Request(url, data=data, method="POST")
-    with urllib.request.urlopen(req) as response:
-        if response.status != 200:
-            raise Exception(f"HTTP Error: {response.status}")
-        out = json.load(response)
+    error: Exception | None = None
+    for url in SIMBAD_TAP_URLS:
+        req = urllib.request.Request(url, data=data, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=30) as response:
+                out = json.load(response)
+            break
+        # an outage page is HTML, not JSON: treat it like a dead server
+        except (urllib.error.URLError, TimeoutError, ValueError) as e:
+            error = e
+    else:
+        raise error
 
     if "data" not in out or not out["data"] or len(out["data"]) == 0:
         return None
