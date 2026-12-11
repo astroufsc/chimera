@@ -68,7 +68,7 @@ class ImageUtil:
         @rtype: str
         """
         local_time = dt.datetime.now()
-        utc_time = dt.datetime.utcnow()
+        utc_time = dt.datetime.now(dt.UTC)
 
         if local_time.hour < 12:
             jd_day = local_time - dt.timedelta(days=1)
@@ -256,7 +256,7 @@ class Image(UserDict):
         headers = [
             (
                 "DATE",
-                ImageUtil.format_date(dt.datetime.utcnow()),
+                ImageUtil.format_date(dt.datetime.now(dt.UTC)),
                 "date of file creation",
             ),
             ("AUTHOR", "Chimera", "author of the data"),

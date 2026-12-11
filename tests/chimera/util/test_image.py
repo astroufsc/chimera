@@ -1,14 +1,17 @@
+import datetime as dt
 import functools
 import os
 import shutil
 import socket
 import threading
+import warnings
 from http.server import HTTPServer, SimpleHTTPRequestHandler
 
 import numpy as np
 import pytest
 from astropy.config import set_temp_cache
 
+from chimera.controllers.imageserver.imagerequest import ImageRequest
 from chimera.util.image import Image, ImageUtil
 
 
@@ -83,6 +86,19 @@ class TestImage:
         assert img.height() == 100
 
         os.unlink(img.filename)
+
+    def test_create_stamps_utc_date(self, tmp_path):
+        before = dt.datetime.now(dt.UTC).replace(tzinfo=None)
+        with warnings.catch_warnings():
+            warnings.filterwarnings("error", ".*utcnow", DeprecationWarning)
+            request = ImageRequest(filename=str(tmp_path / "$DATE-$TIME.fits"))
+            img = Image.create(np.zeros((10, 10)), image_request=request)
+        try:
+            # same format as before: naive UTC, no offset suffix
+            stamp = dt.datetime.strptime(img["DATE"], "%Y-%m-%dT%H:%M:%S.%f")
+            assert before <= stamp <= dt.datetime.now(dt.UTC).replace(tzinfo=None)
+        finally:
+            img.close()
 
 
 class _QuietHandler(SimpleHTTPRequestHandler):
