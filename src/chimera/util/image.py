@@ -2,6 +2,7 @@ import bz2
 import datetime as dt
 import gzip
 import http.client
+import io
 import logging
 import os
 import shutil
@@ -174,6 +175,11 @@ class ImageUtil:
         if not image.http():
             log.warning(f"{image.filename}: no image server URL to download from")
             return False
+        if image._content is not None:
+            # from_url fetched it already: write those bytes, don't fetch again
+            with open(out_file, "wb") as f:
+                f.write(image._content)
+            return True
         for _ in range(max_attempts):
             try:
                 with urllib.request.urlopen(image.http(), timeout=timeout) as response:
@@ -207,7 +213,7 @@ class Image(UserDict):
         return f"file://{self.filename},{self.http()}"
 
     @staticmethod
-    def from_url(url, fix=False, mode="readonly"):
+    def from_url(url, fix=False, mode="readonly", timeout=30):
         url_parts = url.split(",")
         if url_parts[0].startswith("file://"):
             http_url = None
@@ -219,13 +225,27 @@ class Image(UserDict):
                 img = Image.from_file(filename, fix=fix, mode=mode)
             # try http next
             elif http_url:
-                img = Image.from_file(http_url, fix=fix, mode=mode)
+                img = Image._from_http(http_url, fix=fix, mode=mode, timeout=timeout)
             else:
                 return None
             # keep the image server URL so url() round-trips and download() can fetch
             img.http(http_url)
             return img
         return None
+
+    @staticmethod
+    def _from_http(http_url, fix=False, mode="readonly", timeout=30):
+        # one fetch, held in memory: astropy's URL opening would keep a copy in
+        # its download cache (or a temp file until exit) and download() fetch again
+        with urllib.request.urlopen(http_url, timeout=timeout) as response:
+            content = response.read()
+        img = Image(
+            os.path.basename(http_url), fits.open(io.BytesIO(content), mode=mode)
+        )
+        img._content = content
+        if fix:
+            img.fix()
+        return img
 
     @staticmethod
     def from_file(filename, fix=False, mode="update"):
@@ -304,6 +324,7 @@ class Image(UserDict):
         self._fd = fd
         self._filename = filename
         self._http = None
+        self._content = None  # the frame's bytes, when fetched from an image server
         self._wcs = None
         self._id = uuid.uuid4().hex
 
@@ -325,6 +346,7 @@ class Image(UserDict):
 
     def close(self):
         self._fd.close()
+        self._content = None
 
     def http(self, http: str | None = None) -> str:
         if http:
