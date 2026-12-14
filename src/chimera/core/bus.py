@@ -108,6 +108,13 @@ class Callback(NamedTuple):
     callable: Callable[..., None]
 
 
+def _encode_other(obj: Any) -> Any:
+    """Encode a numpy scalar (e.g. in a header card) as a plain number."""
+    if type(obj).__module__ == "numpy" and hasattr(obj, "item"):
+        return obj.item()
+    raise NotImplementedError(f"cannot encode objects of type {type(obj)}")
+
+
 def _is_locked_method(method: Callable[..., Any]) -> bool:
     """@lock methods are serialized per object by the dispatch layer. The
     resolved callable is a MethodWrapperDispatcher whose .func is the raw
@@ -304,7 +311,7 @@ class Bus:
         self._health_interval = health_interval
         self._health_timeout = health_timeout
 
-        self._encoder = msgspec.json.Encoder()
+        self._encoder = msgspec.json.Encoder(enc_hook=_encode_other)
         self._decoder = msgspec.json.Decoder(Messages)
 
     def _wake_selector(self) -> None:
