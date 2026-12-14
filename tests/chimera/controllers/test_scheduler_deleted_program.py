@@ -148,3 +148,36 @@ def test_aborting_a_deleted_program_keeps_the_machine_alive():
     )
     assert machine.state() == State.OFF
     assert threading.active_count() >= 1
+
+
+class DeletingExecutor:
+    """Reads the first action from a deleted row, as when the queue is cleaned."""
+
+    def __init__(self, program):
+        self.program = program
+
+    def __start__(self):
+        pass
+
+    def stop(self):
+        pass
+
+    def execute(self, program):
+        self.program.deleted = True
+        raise RuntimeError("Instance <AutoFocus> has been deleted")
+
+
+def test_an_unexpected_error_ends_the_program_and_frees_the_machine():
+    program = DeletedRowProgram()
+    controller = Controller()
+    machine = Machine(Scheduler(), DeletingExecutor(program), controller)
+
+    machine.state(State.BUSY)
+    machine._process(program)
+    machine._worker.join(10)
+
+    assert not machine._worker.is_alive()
+    assert controller.events == [
+        (SchedulerStatus.ERROR, "RuntimeError: Instance <AutoFocus> has been deleted")
+    ], "the program's completion event was lost with the thread"
+    assert machine.state() == State.IDLE

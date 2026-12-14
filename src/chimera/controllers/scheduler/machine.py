@@ -372,6 +372,11 @@ class Machine(threading.Thread):
                     next_state=State.OFF,
                 )
                 log.debug(f"[aborted by user] {label}")
+            except Exception as e:
+                # end the program, not this thread: a dead worker leaves the
+                # machine BUSY (e.g. ObjectDeletedError on a cleaned queue)
+                log.exception("[error] %s", label)
+                finish(SchedulerStatus.ERROR, f"{type(e).__name__}: {e}", error=e)
 
             try:
                 session.commit()
