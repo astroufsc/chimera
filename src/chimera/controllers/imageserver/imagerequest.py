@@ -7,6 +7,9 @@ log = logging.getLogger(__name__)
 
 
 class ImageRequest(dict):
+    # kept as dict items so they cross the bus to a remote camera
+    carried_keys = ("headers", "metadata_pre", "metadata_post", "auto_collect_metadata")
+
     valid_keys = [
         "exptime",
         "frames",
@@ -56,6 +59,13 @@ class ImageRequest(dict):
 
         self.update(defaults)
 
+        # rebuilt from a dict on the far side of the bus: JSON has no tuples
+        carried = {k: kwargs.pop(k) for k in self.carried_keys if k in kwargs}
+        if "headers" in carried:
+            self.headers = [tuple(card) for card in carried.pop("headers")]
+        for key, value in carried.items():
+            setattr(self, key, list(value) if isinstance(value, list) else value)
+
         # validate keywords passed
         not_valid = [k for k in list(kwargs.keys()) if k not in list(defaults.keys())]
 
@@ -93,10 +103,44 @@ class ImageRequest(dict):
         else:
             self["shutter"] = Shutter[self["shutter"]]
 
-        if self["object_name"]:
+        if self["object_name"] and not any(
+            card[0] == "OBJECT" for card in self.headers
+        ):
             self.headers.append(
                 ("OBJECT", str(self["object_name"]), "name of observed object")
             )
+
+    @property
+    def headers(self):
+        return dict.__getitem__(self, "headers")
+
+    @headers.setter
+    def headers(self, value):
+        dict.__setitem__(self, "headers", value)
+
+    @property
+    def metadata_pre(self):
+        return dict.__getitem__(self, "metadata_pre")
+
+    @metadata_pre.setter
+    def metadata_pre(self, value):
+        dict.__setitem__(self, "metadata_pre", value)
+
+    @property
+    def metadata_post(self):
+        return dict.__getitem__(self, "metadata_post")
+
+    @metadata_post.setter
+    def metadata_post(self, value):
+        dict.__setitem__(self, "metadata_post", value)
+
+    @property
+    def auto_collect_metadata(self):
+        return dict.__getitem__(self, "auto_collect_metadata")
+
+    @auto_collect_metadata.setter
+    def auto_collect_metadata(self, value):
+        dict.__setitem__(self, "auto_collect_metadata", bool(value))
 
     def __setitem__(self, key, value):
         if key not in ImageRequest.valid_keys:

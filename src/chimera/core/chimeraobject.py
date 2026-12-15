@@ -212,10 +212,8 @@ class ChimeraObject(ILifeCycle, metaclass=MetaObject):
     def get_metadata_override(self, request):
         # Returns metadata from the override class or None if there is no override get_metadata() class.
         if self.__metadata_override_method__ is not None:
-            return (
-                self.get_manager()
-                .get_proxy(self.__metadata_override_method__)
-                .get_metadata(request)
+            return self.get_proxy(self.__metadata_override_method__).get_metadata(
+                request
             )
         return None
 
