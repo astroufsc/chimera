@@ -190,3 +190,25 @@ class TestHourAngle:
                 float(CoordUtil.ha_to_ra(Coord.from_h(ha), Coord.from_h(lst)).to_h()),
                 ra,
             )
+
+    def test_strfcoord_carries_a_rounded_up_second_or_minute(self):
+        for d, dms in [
+            (79.9999999, "+80:00:00.000"),
+            (29.99999999, "+30:00:00.000"),
+            (-26.5666666, "-26:34:00.000"),
+            (-26.55555555, "-26:33:20.000"),
+            (13 + 23 / 60 + 46 / 3600, "+13:23:46.000"),
+        ]:
+            assert Coord.from_d(d).strfcoord() == dms
+        assert Coord.from_h(5.3333333333).to_hms().strfcoord() == "05:20:00.000"
+        assert Coord.from_d(10.0083333).strfcoord("%(d)02d %(m)02d %(s)02.0f") == (
+            "+10 00 30"
+        )
+
+    def test_d_to_dms_rounds_before_splitting(self):
+        assert CoordUtil.d_to_dms(-26.5666666, 3) == (-1, 26, 34, 0.0)
+        assert CoordUtil.d_to_dms(13.5, 0) == (1, 13, 30, 0.0)
+        assert CoordUtil.d_to_dms(1 / 3) == (1, 0, 20, 0.0)
+
+    def test_strfcoord_seconds_without_a_precision(self):
+        assert Coord.from_d(1.5).strfcoord("%(d)02d:%(m)02d:%(s)f") == "+01:30:0.000000"
