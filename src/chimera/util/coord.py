@@ -55,40 +55,17 @@ class CoordUtil:
 
          d = sign * (dd + mm/60.0 + ss/3600.0)
 
-        sec_prec parameters defines how much decimal places we want on
-        seconds values. strfcoord uses this to round values when using
-        specific %.xf values.
+        sec_prec is the number of decimal places of the seconds (8 when
+        None). The value is rounded there before it is split, so a second
+        or a minute that rounds up to 60 carries into the next unit.
         """
-        dd = int(d)
-        mms = (d - dd) * 60
-        mm = int(mms)
-        ss = (mms - mm) * 60
-
-        # precision defined here
-        sec_prec = sec_prec or 7
-
-        # use one decimal place more to don't truncate values when printing,
-        # see below.
-        sec_prec += 1
-
-        ss = round(ss, sec_prec)
-
-        # eps_equal use one decimal place more to round up if
-        # needed, for example: if sec_prec=2, 59.999 with eps=1e-2 ==
-        # 60.00, but with eps=1-3 == 59.99 which is what user is
-        # expecting.
-        if CoordUtil.eps_equal(abs(ss), 60.0, 10 ** (-sec_prec)):
-            ss = 0
-            if d < 0:
-                mm -= 1
-            else:
-                mm += 1
-
-        sign = 1
-        if d < 0:
-            sign *= -1
-
-        return (sign, abs(dd), abs(mm), abs(ss))
+        sign = -1 if d < 0 else 1
+        if sec_prec is None:
+            sec_prec = 8
+        total = round(abs(d) * 3600, sec_prec)
+        dd, rest = divmod(total, 3600)
+        mm, ss = divmod(rest, 60)
+        return (sign, int(dd), int(mm), round(ss, sec_prec))
 
     @staticmethod
     def dms_to_d(dms):
@@ -181,21 +158,14 @@ class CoordUtil:
         @note: You don't need to add + to your format strings, sign
         will be added as specified above.
 
-        @note: To avoid truncation errors with miliseconds numbers,
-        always use %f to represent seconds of arc, This example show
-        what can happen if you don't do that:
+        @note: %d truncates the seconds and %f rounds them; use %f
+        to get the nearest value:
 
-         >>> c = Coord.from_dms('+13 23 46')
-         >>> c
-         <Coord object +13:23:46.000 (DMS) at 0x83a3ae>
-         >>> print c
-         +13:23:46.000
+         >>> c = Coord.from_dms('+13 23 45.6')
          >>> c.strfcoord('%(d)02d %(m)02d %(s)02d')
          '+13 23 45'
-         >>> c.DMS
-         (1, 13, 23, 45.999999999999091)
-         >>> # the last line show what happened:
-         >>> #  %d just truncate while %f rounds the seconds to get the 'right' number
+         >>> c.strfcoord('%(d)02d %(m)02d %(s)02.0f')
+         '+13 23 46'
         """
 
         default = None
@@ -222,11 +192,11 @@ class CoordUtil:
                 sec_prec = format[ss_index : format.index("f", ss_index)]
                 parts = sec_prec.split(".")
 
-                if len(parts) == 2:
-                    sec_prec = int(parts[1]) + 1
+                # %f without a precision prints 6 places
+                sec_prec = int(parts[1]) if len(parts) == 2 else 6
             except ValueError:
                 # got a %d or something not like a float
-                pass
+                sec_prec = None
 
         sign, d, dm, ds = CoordUtil.d_to_dms(c.deg, sec_prec)
         _, h, hm, hs = CoordUtil.d_to_hms(c.deg, sec_prec)
