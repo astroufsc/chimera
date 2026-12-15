@@ -45,6 +45,9 @@ def _json_safe(value: Any) -> Any:
 
 log = logging.getLogger(__name__)
 
+# most control loops a manager runs at once
+CONTROL_LOOP_WORKERS = 1024
+
 
 class ManagerNotFoundException(ChimeraException):
     pass
@@ -79,8 +82,11 @@ class Manager:
 
         self.resources = ResourcesManager()
         self.class_loader = ClassLoader()
+        # a loop holds its worker for good: the default size (CPUs + 4) never
+        # ran loops past that; threads are made only as loops start
         self._pool = concurrent.futures.ThreadPoolExecutor(
-            thread_name_prefix=f"{self._bus.url.bus}/Manager-"
+            max_workers=CONTROL_LOOP_WORKERS,
+            thread_name_prefix=f"{self._bus.url.bus}/Manager-",
         )
 
         # shutdown event
