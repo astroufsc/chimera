@@ -91,7 +91,7 @@ class Scheduler:
     def __next__(self):
         return None
 
-    def done(self, task, error=None):
+    def done(self, task, status, error=None):
         pass
 
 

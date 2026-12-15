@@ -3,7 +3,7 @@ import logging
 from sqlalchemy import case, desc, func, or_
 
 from chimera.controllers.scheduler.ischeduler import IScheduler
-from chimera.controllers.scheduler.model import Program, Session
+from chimera.controllers.scheduler.model import Program, ProgramStatus, Session
 
 log = logging.getLogger(__name__)
 
@@ -27,18 +27,24 @@ class SequentialScheduler(IScheduler):
         # highest program id at the last reschedule: rows added later wait
         # for the next one, as `chimera-sched --append` says
         self._last_id = None
-        # ids of programs that failed since the last reschedule, skipped by
-        # __next__ so a failing program cannot hold the machine
-        self._deferred = set()
 
     def reschedule(self, machine):
         self.machine = machine
-        self._deferred = set()
 
+        # a program that failed or was aborted runs again from the next
+        # reschedule; until then __next__ skips it, so it cannot hold the
+        # machine. A RUNNING program keeps its status: a start() can come
+        # in the middle of its run.
         session = Session()
+        session.query(Program).filter(
+            Program.status.in_((ProgramStatus.FAILED, ProgramStatus.ABORTED))
+        ).update({Program.status: ProgramStatus.QUEUED})
+        session.commit()
         self._last_id = session.query(func.max(Program.id)).scalar() or 0
         pending = (
-            session.query(Program).filter(Program.finished == False).count()  # noqa
+            session.query(Program)
+            .filter(Program.status == ProgramStatus.QUEUED)
+            .count()
         )
         log.debug(f"rescheduling, found {pending} runnable programs")
         if pending:
@@ -52,15 +58,12 @@ class SequentialScheduler(IScheduler):
         priority a pinned program goes before an unpinned one. A program
         with a future start_at waits for it.
 
-        Only programs that existed at the last reschedule are offered, and
-        those that failed since then are skipped.
+        Only QUEUED programs that existed at the last reschedule are offered.
         """
         session = Session()
-        pending = session.query(Program).filter(Program.finished == False)  # noqa
+        pending = session.query(Program).filter(Program.status == ProgramStatus.QUEUED)
         if self._last_id is not None:
             pending = pending.filter(Program.id <= self._last_id)
-        if self._deferred:
-            pending = pending.filter(Program.id.notin_(self._deferred))
 
         now = self.machine.controller.get_site().mjd()
         program = (
@@ -77,12 +80,10 @@ class SequentialScheduler(IScheduler):
 
         return program
 
-    def done(self, task, error=None):
+    def done(self, task, status, error=None):
         if error:
             log.debug(f"Error processing program {str(task)}.")
             log.exception(error)
-            self._deferred.add(task.id)
-        else:
-            task.finished = True
+        task.status = status
 
         self.machine.wake_up()

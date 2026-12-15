@@ -1,4 +1,5 @@
 import datetime as dt
+from enum import StrEnum
 
 from sqlalchemy import (
     Boolean,
@@ -50,6 +51,18 @@ class Targets(Base):
             return f"#{self.id} {self.name} [type: {self.type}] #NeverObserved"
 
 
+class ProgramStatus(StrEnum):
+    """Where a program is in its life. The scheduler runs QUEUED programs,
+    and a reschedule puts FAILED and ABORTED ones back in the queue."""
+
+    QUEUED = "queued"
+    RUNNING = "running"
+    DONE = "done"
+    FAILED = "failed"
+    ABORTED = "aborted"
+    EXPIRED = "expired"  # past its valid_for, ended without running
+
+
 class Program(Base):
     __tablename__ = "program"
 
@@ -61,7 +74,7 @@ class Program(Base):
     priority = Column(Integer, default=0)
 
     created_at = Column(DateTime, default=dt.datetime.today())
-    finished = Column(Boolean, default=False)
+    status = Column(String, default=ProgramStatus.QUEUED)
     start_at = Column(Float, default=0.0)
     valid_for = Column(Float, default=-1)
 
