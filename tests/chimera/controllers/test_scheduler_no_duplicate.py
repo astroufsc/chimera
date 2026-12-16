@@ -223,8 +223,8 @@ def test_stop_cancels_a_program_waiting_for_its_slew_time():
     machine.state(State.SHUTDOWN)
 
 
-def _machine_stub(mjd=None):
-    """Machine stub with a site clock at mjd. None means no site at all."""
+def _machine_stub(mjd):
+    """Machine stub with a site clock at mjd."""
 
     class Site:
         @staticmethod
@@ -234,8 +234,6 @@ def _machine_stub(mjd=None):
     class MachineController:
         @staticmethod
         def get_site():
-            if mjd is None:
-                raise Exception("no site in this harness")
             return Site()
 
     return type(
@@ -265,11 +263,7 @@ def _drain(scheduler):
 
 
 def test_sequential_runs_in_time_order():
-    """Timed programs run in time order when none is ready early.
-
-    Sorting by priority alone let a future program hold the machine with
-    the night queued behind it.
-    """
+    """Timed programs run in time order when none is ready early."""
     from chimera.controllers.scheduler.model import Program, Session
     from chimera.controllers.scheduler.sequential import SequentialScheduler
 
@@ -291,11 +285,8 @@ def test_sequential_runs_in_time_order():
 
 
 def test_sequential_keeps_file_order_for_untimed_programs():
-    """A `chimera-sched --new` queue runs in YAML order.
-
-    It has no start_at and usually one priority, and the targets used to
-    come out reversed (2026-07-20).
-    """
+    """A `chimera-sched --new` queue, with no start_at and one priority,
+    runs in YAML order."""
     from chimera.controllers.scheduler.model import Program, Session
     from chimera.controllers.scheduler.sequential import SequentialScheduler
 
@@ -316,18 +307,14 @@ def test_sequential_keeps_file_order_for_untimed_programs():
 
 
 def test_sequential_ready_program_beats_an_unpinned_chain():
-    """An overdue pinned program outranks an unpinned chain.
-
-    Sorted by start_at, an unpinned program (0.0) always came first, so a
-    monitor that queued a new visit as each ended starved the 00:58 focus
-    on opd-40 (2026-07-28). Both are ready, so priority decides.
-    """
+    """An overdue pinned program of higher priority outranks an unpinned
+    chain: both are ready, so priority decides."""
     from chimera.controllers.scheduler.model import Program, Session
     from chimera.controllers.scheduler.sequential import SequentialScheduler
 
     session = Session()
     session.query(Program).delete()
-    # higher runs first: focus -5 outranks monitor -25 (robobs negates ranks)
+    # higher runs first: focus -5 outranks monitor -25
     session.add(Program(name="monitor-1", priority=-25, start_at=0.0))
     session.add(Program(name="monitor-2", priority=-25, start_at=0.0))
     session.add(Program(name="focus", priority=-5, start_at=61250.0410))
@@ -452,7 +439,7 @@ def test_finished_program_is_not_rerun_after_reschedule():
     running = next(scheduler)
     assert running.name == "focus"
 
-    # robobs hands over another program while the focus runs
+    # a start() while the focus runs
     scheduler.reschedule(machine)
 
     # the focus completes, as machine._process does it
@@ -471,11 +458,7 @@ def test_finished_program_is_not_rerun_after_reschedule():
 
 
 def test_reschedule_during_run_does_not_unbalance_the_queue():
-    """A reschedule during the only program's run ends the night cleanly.
-
-    The old queue counted that program twice and raised 'task_done() called
-    too many times', which killed the machine thread.
-    """
+    """A reschedule during the only program's run ends cleanly."""
     from chimera.controllers.scheduler.model import Program, Session
     from chimera.controllers.scheduler.sequential import SequentialScheduler
 

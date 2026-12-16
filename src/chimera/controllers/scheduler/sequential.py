@@ -20,13 +20,6 @@ _READY_ORDER = (
 #: Nothing ready: the program that becomes ready soonest.
 _WAITING_ORDER = (Program.start_at.asc(), desc(Program.priority), Program.id.asc())
 
-#: No site clock (bare test harnesses): sort by start_at.
-_STATIC_ORDER = (
-    Program.start_at.asc().nullsfirst(),
-    desc(Program.priority),
-    Program.id.asc(),
-)
-
 
 class SequentialScheduler(IScheduler):
     def __init__(self):
@@ -51,22 +44,13 @@ class SequentialScheduler(IScheduler):
         if pending:
             machine.wake_up()
 
-    def _now_mjd(self):
-        try:
-            return float(self.machine.controller.get_site().mjd())
-        except Exception:
-            log.exception("No site clock available; using the static time order.")
-            return None
-
     def __next__(self):
         """Return the highest-priority ready program, else the next to be ready.
 
         A program is ready when its start_at is 0, None or past. Priority
         ranks the ready ones, even over an earlier start_at, and at equal
         priority a pinned program goes before an unpinned one. A program
-        with a future start_at waits, so a morning flat cannot hold up the
-        night (2026-07-22), and an unpinned chain cannot starve an overdue
-        pinned program (opd-40, 2026-07-28).
+        with a future start_at waits for it.
 
         Only programs that existed at the last reschedule are offered, and
         those that failed since then are skipped.
@@ -78,10 +62,7 @@ class SequentialScheduler(IScheduler):
         if self._deferred:
             pending = pending.filter(Program.id.notin_(self._deferred))
 
-        now = self._now_mjd()
-        if now is None:
-            return pending.order_by(*_STATIC_ORDER).first()
-
+        now = self.machine.controller.get_site().mjd()
         program = (
             pending.filter(
                 or_(Program.start_at == None, Program.start_at <= now)  # noqa
