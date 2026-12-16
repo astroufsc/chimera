@@ -11,6 +11,7 @@ import pytest
 
 from chimera.controllers.scheduler import machine as machine_module
 from chimera.controllers.scheduler.machine import Machine
+from chimera.controllers.scheduler.model import ProgramStatus
 from chimera.controllers.scheduler.states import State
 from chimera.controllers.scheduler.status import SchedulerStatus
 
@@ -58,8 +59,8 @@ class Scheduler:
     def __next__(self):
         return None
 
-    def done(self, task, error=None):
-        self.done_calls.append((task, error))
+    def done(self, task, status, error=None):
+        self.done_calls.append((task, status, error))
 
 
 class Executor:
@@ -114,6 +115,7 @@ def test_expired_program_is_finished_without_running():
         f"expected a single completion, got {controller.events}"
     )
     assert len(scheduler.done_calls) == 1, "the expired program was not marked done"
+    assert scheduler.done_calls[0][1] == ProgramStatus.EXPIRED
     assert machine.state() == State.IDLE, "the machine was not released"
 
 

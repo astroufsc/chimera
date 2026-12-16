@@ -1,6 +1,6 @@
 import logging
 
-from chimera.controllers.scheduler.model import Program, Session
+from chimera.controllers.scheduler.model import Program, ProgramStatus, Session
 from chimera.controllers.scheduler.sequential import SequentialScheduler
 
 log = logging.getLogger(__name__)
@@ -16,7 +16,7 @@ class CircularScheduler(SequentialScheduler):
             programs = session.query(Program).all()
 
             for program in programs:
-                program.finished = False
+                program.status = ProgramStatus.QUEUED
 
             session.commit()
             session.close()

@@ -248,7 +248,7 @@ def _drain(scheduler):
 
     Without done() the same program comes back and this never ends.
     """
-    from chimera.controllers.scheduler.model import Session
+    from chimera.controllers.scheduler.model import ProgramStatus, Session
 
     order = []
     while True:
@@ -257,7 +257,7 @@ def _drain(scheduler):
             break
         order.append(program.name)
         session = Session()
-        scheduler.done(session.merge(program))
+        scheduler.done(session.merge(program), ProgramStatus.DONE)
         session.commit()
     return order
 
@@ -339,7 +339,7 @@ def test_sequential_ready_program_beats_an_unpinned_chain():
 def test_sequential_errored_program_is_not_retried_forever():
     """A failed program is skipped until the next reschedule, or the machine
     would pick it again at once and loop on it."""
-    from chimera.controllers.scheduler.model import Program, Session
+    from chimera.controllers.scheduler.model import Program, ProgramStatus, Session
     from chimera.controllers.scheduler.sequential import SequentialScheduler
 
     session = Session()
@@ -353,7 +353,13 @@ def test_sequential_errored_program_is_not_retried_forever():
 
     failing = next(scheduler)
     assert failing.name == "bad-focus"
-    scheduler.done(failing, error=Exception("Error while autofocusing"))
+    worker_session = Session()
+    scheduler.done(
+        worker_session.merge(failing),
+        ProgramStatus.FAILED,
+        error=Exception("Error while autofocusing"),
+    )
+    worker_session.commit()
 
     picked = next(scheduler)
     assert picked is not None and picked.name == "science"
@@ -393,7 +399,7 @@ def test_sequential_pinned_goes_before_unpinned_at_equal_priority():
 def test_sequential_appended_program_waits_for_a_reschedule():
     """A program added while the machine runs waits for the next reschedule,
     as `chimera-sched --append` tells the operator."""
-    from chimera.controllers.scheduler.model import Program, Session
+    from chimera.controllers.scheduler.model import Program, ProgramStatus, Session
     from chimera.controllers.scheduler.sequential import SequentialScheduler
 
     session = Session()
@@ -410,7 +416,7 @@ def test_sequential_appended_program_waits_for_a_reschedule():
     session.commit()
 
     worker_session = Session()
-    scheduler.done(worker_session.merge(running))
+    scheduler.done(worker_session.merge(running), ProgramStatus.DONE)
     worker_session.commit()
     assert next(scheduler) is None
 
@@ -424,7 +430,7 @@ def test_sequential_appended_program_waits_for_a_reschedule():
 
 def test_finished_program_is_not_rerun_after_reschedule():
     """A reschedule during a run must not make the program run again."""
-    from chimera.controllers.scheduler.model import Program, Session
+    from chimera.controllers.scheduler.model import Program, ProgramStatus, Session
     from chimera.controllers.scheduler.sequential import SequentialScheduler
 
     session = Session()
@@ -445,7 +451,7 @@ def test_finished_program_is_not_rerun_after_reschedule():
     # the focus completes, as machine._process does it
     worker_session = Session()
     task = worker_session.merge(running)
-    scheduler.done(task)
+    scheduler.done(task, ProgramStatus.DONE)
     worker_session.commit()
 
     picked = next(scheduler)
@@ -459,7 +465,7 @@ def test_finished_program_is_not_rerun_after_reschedule():
 
 def test_reschedule_during_run_does_not_unbalance_the_queue():
     """A reschedule during the only program's run ends cleanly."""
-    from chimera.controllers.scheduler.model import Program, Session
+    from chimera.controllers.scheduler.model import Program, ProgramStatus, Session
     from chimera.controllers.scheduler.sequential import SequentialScheduler
 
     session = Session()
@@ -477,7 +483,7 @@ def test_reschedule_during_run_does_not_unbalance_the_queue():
     scheduler.reschedule(machine)
 
     worker_session = Session()
-    scheduler.done(worker_session.merge(running))
+    scheduler.done(worker_session.merge(running), ProgramStatus.DONE)
     worker_session.commit()
 
     # nothing is left, and nothing raises

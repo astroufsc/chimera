@@ -2,10 +2,17 @@ import logging
 import threading
 import time
 
-from chimera.controllers.scheduler.model import Program, Session
+from chimera.controllers.scheduler.model import Program, ProgramStatus, Session
 from chimera.controllers.scheduler.states import State
 from chimera.controllers.scheduler.status import SchedulerStatus
 from chimera.core.exceptions import ProgramExecutionAborted, ProgramExecutionException
+
+#: the status a program's row keeps for each way its run ends
+ENDED_AS = {
+    SchedulerStatus.OK: ProgramStatus.DONE,
+    SchedulerStatus.ERROR: ProgramStatus.FAILED,
+    SchedulerStatus.ABORTED: ProgramStatus.ABORTED,
+}
 
 log = logging.getLogger(__name__)
 
@@ -78,6 +85,14 @@ class Machine(threading.Thread):
 
         # inject instruments on handlers
         self.executor.__start__()
+
+        # nothing runs yet: a RUNNING row is left from a chimera that died
+        # during its run, and runs again from the next start
+        session = Session()
+        session.query(Program).filter(Program.status == ProgramStatus.RUNNING).update(
+            {Program.status: ProgramStatus.ABORTED}
+        )
+        session.commit()
 
         while self.state() != State.SHUTDOWN:
             if self.state() == State.OFF:
@@ -223,7 +238,7 @@ class Machine(threading.Thread):
 
         programs = session.query(Program).all()
         for program in programs:
-            program.finished = False
+            program.status = ProgramStatus.QUEUED
 
         session.commit()
 
@@ -294,6 +309,14 @@ class Machine(threading.Thread):
                             log.debug(
                                 "[start] wait cancelled; abandoning %s", str(task)
                             )
+                            try:
+                                self.scheduler.done(task, ProgramStatus.ABORTED)
+                                session.commit()
+                            except Exception:
+                                session.rollback()
+                                log.exception(
+                                    "[start] could not record the abort of %s", label
+                                )
                             self.controller.program_complete(
                                 program.id,
                                 SchedulerStatus.ABORTED,
@@ -310,7 +333,7 @@ class Machine(threading.Thread):
                             program.start_at,
                             program.valid_for,
                         )
-                        self.scheduler.done(task)
+                        self.scheduler.done(task, ProgramStatus.EXPIRED)
                         session.commit()
                         self.controller.program_complete(
                             program.id,
@@ -329,6 +352,13 @@ class Machine(threading.Thread):
             log.debug(
                 "[start] Proceeding since MJD %f should have passed", program.start_at
             )
+            try:
+                task.status = ProgramStatus.RUNNING
+                session.commit()
+            except Exception:
+                # the queue was rewritten under it: run it all the same
+                session.rollback()
+                log.exception("[start] could not mark %s running", label)
             self.controller.program_begin(program.id)
 
             def finish(status, message=None, error=None, next_state=State.IDLE):
@@ -340,9 +370,9 @@ class Machine(threading.Thread):
                 (the machine would sit BUSY until chimera is restarted).
                 """
                 try:
-                    self.scheduler.done(task, error=error)
-                    # commit the finished flag before releasing the machine:
-                    # the idle picker re-checks it against the database
+                    self.scheduler.done(task, ENDED_AS[status], error=error)
+                    # commit the status before releasing the machine: the
+                    # idle picker reads it from the database
                     session.commit()
                 except Exception:
                     log.exception("[finish] could not record the end of %s", label)

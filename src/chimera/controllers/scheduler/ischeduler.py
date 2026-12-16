@@ -17,9 +17,9 @@ class IScheduler:
         reschedule and cut non-runnable items or reschedule again.
         """
 
-    def done(self, task, error=None):
+    def done(self, task, status, error=None):
         """
-        Called to change runnable state of 'task'. When called, will
-        remove 'task' from the runqueue (task can be either completed
-        or just ignored with some error)
+        Called when 'task' ends, with the ProgramStatus it ended with
+        (DONE, FAILED, ABORTED or EXPIRED) and the error that ended it,
+        if any. The caller commits the task's session.
         """
