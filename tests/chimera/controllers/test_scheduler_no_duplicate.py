@@ -223,13 +223,47 @@ def test_stop_cancels_a_program_waiting_for_its_slew_time():
     machine.state(State.SHUTDOWN)
 
 
-def test_sequential_runs_in_time_order():
-    """A queue with baked start times must execute chronologically.
+def _machine_stub(mjd):
+    """Machine stub with a site clock at mjd."""
 
-    Priority-only ordering let a future-timed program hold the machine with
-    the whole night queued behind it: start_at orders execution, priority
-    only breaks ties.
+    class Site:
+        @staticmethod
+        def mjd():
+            return mjd
+
+    class MachineController:
+        @staticmethod
+        def get_site():
+            return Site()
+
+    return type(
+        "M",
+        (),
+        {"wake_up": staticmethod(lambda: None), "controller": MachineController()},
+    )()
+
+
+def _drain(scheduler):
+    """Pick and mark done until nothing is left, as the machine does.
+
+    Without done() the same program comes back and this never ends.
     """
+    from chimera.controllers.scheduler.model import Session
+
+    order = []
+    while True:
+        program = next(scheduler)
+        if program is None:
+            break
+        order.append(program.name)
+        session = Session()
+        scheduler.done(session.merge(program))
+        session.commit()
+    return order
+
+
+def test_sequential_runs_in_time_order():
+    """Timed programs run in time order when none is ready early."""
     from chimera.controllers.scheduler.model import Program, Session
     from chimera.controllers.scheduler.sequential import SequentialScheduler
 
@@ -240,28 +274,19 @@ def test_sequential_runs_in_time_order():
     session.add(Program(name="evening-flat", priority=0, start_at=61243.86))
     session.commit()
 
+    # before every start_at: each program becomes ready in turn
     scheduler = SequentialScheduler()
-    scheduler.reschedule(type("M", (), {"wake_up": staticmethod(lambda: None)})())
+    scheduler.reschedule(_machine_stub(mjd=61243.80))
 
-    order = []
-    while True:
-        program = next(scheduler)
-        if program is None:
-            break
-        order.append(program.name)
-    assert order == ["evening-flat", "science", "morning-flat"], order
+    assert _drain(scheduler) == ["evening-flat", "science", "morning-flat"]
 
     session.query(Program).delete()
     session.commit()
 
 
 def test_sequential_keeps_file_order_for_untimed_programs():
-    """A hand-written queue must run in the order it was written.
-
-    `chimera-sched --new` bakes no start_at and usually one priority, so
-    the ordering fell through to whatever the database returned - the
-    targets came out in the reverse of the YAML (2026-07-20).
-    """
+    """A `chimera-sched --new` queue, with no start_at and one priority,
+    runs in YAML order."""
     from chimera.controllers.scheduler.model import Program, Session
     from chimera.controllers.scheduler.sequential import SequentialScheduler
 
@@ -271,25 +296,134 @@ def test_sequential_keeps_file_order_for_untimed_programs():
         session.add(Program(name=name, priority=0))
     session.commit()
 
+    # no start_at: all are ready, so insertion order decides
     scheduler = SequentialScheduler()
-    scheduler.reschedule(type("M", (), {"wake_up": staticmethod(lambda: None)})())
+    scheduler.reschedule(_machine_stub(mjd=61244.0))
 
-    order = []
-    while True:
-        program = next(scheduler)
-        if program is None:
-            break
-        order.append(program.name)
-    assert order == ["first", "second", "third"], order
+    assert _drain(scheduler) == ["first", "second", "third"]
 
     session.query(Program).delete()
     session.commit()
 
 
+def test_sequential_ready_program_beats_an_unpinned_chain():
+    """An overdue pinned program of higher priority outranks an unpinned
+    chain: both are ready, so priority decides."""
+    from chimera.controllers.scheduler.model import Program, Session
+    from chimera.controllers.scheduler.sequential import SequentialScheduler
+
+    session = Session()
+    session.query(Program).delete()
+    # higher runs first: focus -5 outranks monitor -25
+    session.add(Program(name="monitor-1", priority=-25, start_at=0.0))
+    session.add(Program(name="monitor-2", priority=-25, start_at=0.0))
+    session.add(Program(name="focus", priority=-5, start_at=61250.0410))
+    session.commit()
+
+    scheduler = SequentialScheduler()
+
+    # before the focus's time: the monitor runs
+    scheduler.reschedule(_machine_stub(mjd=61250.0000))
+    assert next(scheduler).name == "monitor-1"
+
+    # 01:16, past the focus's 00:59 start: the focus goes first
+    scheduler.reschedule(_machine_stub(mjd=61250.0530))
+    order = _drain(scheduler)
+    assert order == ["focus", "monitor-1", "monitor-2"], order
+
+    session = Session()
+    session.query(Program).delete()
+    session.commit()
+
+
+def test_sequential_errored_program_is_not_retried_forever():
+    """A failed program is skipped until the next reschedule, or the machine
+    would pick it again at once and loop on it."""
+    from chimera.controllers.scheduler.model import Program, Session
+    from chimera.controllers.scheduler.sequential import SequentialScheduler
+
+    session = Session()
+    session.query(Program).delete()
+    session.add(Program(name="bad-focus", priority=-5, start_at=0.0))
+    session.add(Program(name="science", priority=-25, start_at=0.0))
+    session.commit()
+
+    scheduler = SequentialScheduler()
+    scheduler.reschedule(_machine_stub(mjd=61250.0))
+
+    failing = next(scheduler)
+    assert failing.name == "bad-focus"
+    scheduler.done(failing, error=Exception("Error while autofocusing"))
+
+    picked = next(scheduler)
+    assert picked is not None and picked.name == "science"
+
+    # a reschedule makes it eligible again
+    scheduler.reschedule(_machine_stub(mjd=61250.0))
+    assert next(scheduler).name == "bad-focus"
+
+    session = Session()
+    session.query(Program).delete()
+    session.commit()
+
+
+def test_sequential_pinned_goes_before_unpinned_at_equal_priority():
+    """At equal priority, overdue pinned programs go first, earliest first."""
+    from chimera.controllers.scheduler.model import Program, Session
+    from chimera.controllers.scheduler.sequential import SequentialScheduler
+
+    session = Session()
+    session.query(Program).delete()
+    session.add(Program(name="monitor-1", priority=-25, start_at=0.0))
+    session.add(Program(name="monitor-2", priority=-25, start_at=0.0))
+    session.add(Program(name="focus-late", priority=-25, start_at=61250.0450))
+    session.add(Program(name="focus", priority=-25, start_at=61250.0410))
+    session.commit()
+
+    scheduler = SequentialScheduler()
+    scheduler.reschedule(_machine_stub(mjd=61250.0530))
+    order = _drain(scheduler)
+    assert order == ["focus", "focus-late", "monitor-1", "monitor-2"], order
+
+    session = Session()
+    session.query(Program).delete()
+    session.commit()
+
+
+def test_sequential_appended_program_waits_for_a_reschedule():
+    """A program added while the machine runs waits for the next reschedule,
+    as `chimera-sched --append` tells the operator."""
+    from chimera.controllers.scheduler.model import Program, Session
+    from chimera.controllers.scheduler.sequential import SequentialScheduler
+
+    session = Session()
+    session.query(Program).delete()
+    session.add(Program(name="tonight", priority=0, start_at=0.0))
+    session.commit()
+
+    machine = _machine_stub(mjd=61250.0)
+    scheduler = SequentialScheduler()
+    scheduler.reschedule(machine)
+    running = next(scheduler)
+
+    session.add(Program(name="staged", priority=0, start_at=0.0))
+    session.commit()
+
+    worker_session = Session()
+    scheduler.done(worker_session.merge(running))
+    worker_session.commit()
+    assert next(scheduler) is None
+
+    scheduler.reschedule(machine)
+    assert next(scheduler).name == "staged"
+
+    session = Session()
+    session.query(Program).delete()
+    session.commit()
+
+
 def test_finished_program_is_not_rerun_after_reschedule():
-    """A reschedule while a program runs re-enqueues that same program (its
-    finished flag is only written at completion); the pop must skip the
-    stale entry or the night replays it."""
+    """A reschedule during a run must not make the program run again."""
     from chimera.controllers.scheduler.model import Program, Session
     from chimera.controllers.scheduler.sequential import SequentialScheduler
 
@@ -299,24 +433,23 @@ def test_finished_program_is_not_rerun_after_reschedule():
     session.add(Program(name="science", priority=-19, start_at=61244.20))
     session.commit()
 
-    machine = type("M", (), {"wake_up": staticmethod(lambda: None)})()
+    machine = _machine_stub(mjd=61244.25)  # both are past their start_at
     scheduler = SequentialScheduler()
     scheduler.reschedule(machine)
     running = next(scheduler)
     assert running.name == "focus"
 
-    # robobs hands over another program mid-run: the rebuilt queue holds
-    # the still-unfinished focus again
+    # a start() while the focus runs
     scheduler.reschedule(machine)
 
-    # the focus completes, exactly as machine._process does it
+    # the focus completes, as machine._process does it
     worker_session = Session()
     task = worker_session.merge(running)
     scheduler.done(task)
     worker_session.commit()
 
     picked = next(scheduler)
-    assert picked is not None, "the science program was lost with the stale entry"
+    assert picked is not None, "the science program was not offered"
     assert picked.name == "science", f"finished program re-ran: {picked.name}"
 
     session = Session()
@@ -325,14 +458,7 @@ def test_finished_program_is_not_rerun_after_reschedule():
 
 
 def test_reschedule_during_run_does_not_unbalance_the_queue():
-    """Popping the stale re-enqueued program must not raise on the queue.
-
-    reschedule() rebuilds run_queue and re-enqueues the still-running program;
-    done() and the stale-entry pop then both accounted for it with
-    task_done(), and the second call raised 'task_done() called too many
-    times', killing the machine thread mid-night. A single-program night is
-    the minimal case that drove the counter negative.
-    """
+    """A reschedule during the only program's run ends cleanly."""
     from chimera.controllers.scheduler.model import Program, Session
     from chimera.controllers.scheduler.sequential import SequentialScheduler
 
@@ -341,20 +467,20 @@ def test_reschedule_during_run_does_not_unbalance_the_queue():
     session.add(Program(name="only", priority=0, start_at=61244.0))
     session.commit()
 
-    machine = type("M", (), {"wake_up": staticmethod(lambda: None)})()
+    machine = _machine_stub(mjd=61244.25)
     scheduler = SequentialScheduler()
     scheduler.reschedule(machine)
     running = next(scheduler)
     assert running.name == "only"
 
-    # a re-plan mid-run re-enqueues the still-unfinished program
+    # re-plan while it runs
     scheduler.reschedule(machine)
 
     worker_session = Session()
     scheduler.done(worker_session.merge(running))
     worker_session.commit()
 
-    # the stale entry is skipped and the night ends cleanly, no ValueError
+    # nothing is left, and nothing raises
     assert next(scheduler) is None
 
     session = Session()
