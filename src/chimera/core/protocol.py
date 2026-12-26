@@ -46,7 +46,13 @@ class RpcMessage(Message, frozen=True):
 class Ping(RpcMessage, frozen=True):
     id: int
 
-    def pong(self, *, ok: bool = True, resolved_url: str | None = None) -> "Pong":
+    def pong(
+        self,
+        *,
+        ok: bool = True,
+        resolved_url: str | None = None,
+        state: str | None = None,
+    ) -> "Pong":
         return Pong(
             ts=Protocol.timestamp(),
             src=self.dst,
@@ -54,14 +60,18 @@ class Ping(RpcMessage, frozen=True):
             id=self.id,
             ok=ok,
             resolved_url=resolved_url,
+            state=state,
         )
 
 
 class Pong(RpcMessage, frozen=True):
     id: int
+    # the object exists; it says nothing about whether the object started
     ok: bool = True
 
     resolved_url: str | None = None
+    # lifecycle state of the object (chimera.core.state.State)
+    state: str | None = None
 
 
 class Request(RpcMessage, frozen=True):

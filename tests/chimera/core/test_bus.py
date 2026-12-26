@@ -1,5 +1,6 @@
 import logging
 import os
+import socket
 import threading
 import time
 from collections.abc import Callable, Generator
@@ -10,7 +11,7 @@ from unittest.mock import MagicMock
 import msgspec
 import pytest
 
-from chimera.core.bus import Bus, EventId, _Peer
+from chimera.core.bus import _CONNECT_TIMEOUT, Bus, EventId, _Peer
 from chimera.core.chimeraobject import ChimeraObject
 from chimera.core.exceptions import (
     BusDeadException,
@@ -336,7 +337,7 @@ class AlwaysAgainTransport(Transport):
         super().__init__(url)
         self.send_count = 0
 
-    def connect(self) -> None:
+    def connect(self, timeout: float) -> None:
         pass
 
     def close(self) -> None:
@@ -403,7 +404,7 @@ def test_recv_burst_drained(create_bus: Callable[[str], Bus]):
     # burst messages over the wire as fast as the buffers accept them, retrying
     # on backpressure at the test level so all n arrive
     sender = create_transport(dst_bus.url.bus)
-    sender.connect()
+    sender.connect(timeout=5)
     encoder = msgspec.json.Encoder()
     try:
         for i in range(n):
@@ -1247,6 +1248,66 @@ def test_ping_to_never_up_peer_fails_fast(create_bus: Callable[[str], Bus]):
     bus.shutdown()
     bus_future.result()
     pool.shutdown()
+
+
+@pytest.fixture
+def silent_peer() -> Generator[str]:
+    """A bus address that accepts TCP connections and never says a word, so a
+    dial to it hangs like a dial to a host that is down."""
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        yield f"tcp://127.0.0.1:{server.getsockname()[1]}"
+
+
+def test_connect_gives_up_at_its_timeout(silent_peer: str):
+    transport = create_transport(silent_peer)
+
+    t0 = time.monotonic()
+    with pytest.raises(TimeoutError):
+        transport.connect(timeout=0.3)
+    assert time.monotonic() - t0 < 2
+
+    # the dial was cancelled, not left behind
+    for thread in threading.enumerate():
+        if thread.name == f"dial-{silent_peer}":
+            thread.join(2)
+            assert not thread.is_alive()
+    assert transport.send(b"data") is SendResult.DEAD
+
+
+def test_ping_timeout_covers_the_connection(
+    create_bus: Callable[[str], Bus], silent_peer: str
+):
+    bus = create_bus("tcp://127.0.0.1:15050")
+
+    t0 = time.monotonic()
+    pong = bus.ping(
+        src=f"{bus.url.bus}/Proxy/0", dst=f"{silent_peer}/Telescope/0", timeout=0.3
+    )
+    assert time.monotonic() - t0 < 2
+    assert pong is not None and pong.ok is False
+
+
+def test_every_message_bounds_the_connection(
+    create_bus: Callable[[str], Bus], monkeypatch: pytest.MonkeyPatch
+):
+    timeouts: list[float] = []
+
+    class RecordingTransport(AlwaysDeadTransport):
+        def connect(self, timeout: float) -> None:
+            timeouts.append(timeout)
+
+    bus = create_bus("tcp://127.0.0.1:15051")
+    monkeypatch.setattr("chimera.core.bus.create_transport", RecordingTransport)
+
+    # a request without a timeout waits for the answer for as long as it
+    # takes, but not for the connection
+    with pytest.raises(BusDeadException):
+        bus.request(
+            src=f"{bus.url.bus}/Proxy/0",
+            dst="tcp://127.0.0.1:15052/Telescope/0",
+            method="get_az",
+        )
+    assert timeouts == [_CONNECT_TIMEOUT]
 
 
 def test_request_after_shutdown_raises_bus_dead(create_bus: Callable[[str], Bus]):

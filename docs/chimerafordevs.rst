@@ -240,6 +240,16 @@ specifies Location. For all purposes this :class:`Proxy` class acts
 like the original object, so you can call any method just like you
 would with the original object.
 
+A :class:`Proxy` connects at its first call. To find out before that if the
+object is there, use one of these two methods. Both answer within their
+``timeout`` (5 seconds by default), also when the host of the object is down:
+
+- ``proxy.ping()`` is True if the object exists. An object whose
+  :meth:`__start__` failed stays in the :class:`Manager`, so it exists too.
+- ``proxy.ping_state()`` is ``State.RUNNING`` or ``State.STOPPED``, or None if
+  the object does not exist or does not answer. An object whose
+  :meth:`__start__` failed is ``State.STOPPED``.
+
 
 Plugin development
 ==================

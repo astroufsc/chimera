@@ -1,4 +1,5 @@
 import logging
+import threading
 from typing import override
 
 import pynng
@@ -26,23 +27,38 @@ class TransportNNG(Transport):
             raise
 
     @override
-    def connect(self):
-        self._sk = pynng.Push0()
+    def connect(self, timeout: float):
+        sk = self._sk = pynng.Push0()
         # nng's default send buffer is ZERO: a non-blocking send succeeds only
         # if the pipe can take the message at that exact instant, so any
         # back-to-back burst (a CLI subscribing to several events, an event
         # storm) drops messages against a perfectly healthy peer. Buffer the
         # bursts; sustained backpressure still surfaces as AGAIN.
-        self._sk.send_buffer_size = 128
+        sk.send_buffer_size = 128
         # registered before dial so no removal event can be missed
-        self._sk.add_post_pipe_remove_cb(self._pipe_removed)
-        try:
-            self._sk.dial(f"{self.url}", block=True)
-        except Exception as e:
-            log.debug(f"connect failed: {e}")
-            self._sk.close()
-            self._sk = None
-            raise
+        sk.add_post_pipe_remove_cb(self._pipe_removed)
+
+        errors: list[Exception] = []
+
+        def dial() -> None:
+            try:
+                sk.dial(f"{self.url}", block=True)
+            except Exception as e:
+                errors.append(e)
+
+        # a blocking dial has no timeout option: a host that is down holds it
+        # until the OS gives up. Dial on a helper thread; closing the socket
+        # cancels the dial and ends the thread
+        dialer = threading.Thread(target=dial, name=f"dial-{self.url}", daemon=True)
+        dialer.start()
+        dialer.join(timeout)
+        if dialer.is_alive():
+            self.close()
+            raise TimeoutError(f"no connection after {timeout:.1f}s")
+        if errors:
+            log.debug(f"connect failed: {errors[0]}")
+            self.close()
+            raise errors[0]
 
     def _pipe_removed(self, pipe: pynng.Pipe) -> None:
         # runs on an nng worker thread: socket operations are not allowed here
