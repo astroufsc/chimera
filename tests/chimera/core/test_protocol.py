@@ -67,6 +67,9 @@ class TestProtocol:
         assert pong.src == self.dst
         assert pong.dst == self.src
         assert pong.ok is True
+        assert pong.state is None
+
+        assert ping.pong(state="RUNNING").state == "RUNNING"
 
     @patch("chimera.core.protocol.Protocol.timestamp")
     @patch("chimera.core.protocol.Protocol.id")

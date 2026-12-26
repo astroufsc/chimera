@@ -35,6 +35,9 @@ log = logging.getLogger(__name__)
 # consecutive missed health pongs before a peer is declared gone
 _MAX_MISSED_PONGS = 3
 
+# seconds to wait for the connection to a peer before a message to it fails
+_CONNECT_TIMEOUT = 10.0
+
 
 class PushResult(enum.StrEnum):
     """Outcome of Bus._push. Truthiness answers "may the caller still expect
@@ -575,7 +578,9 @@ class Bus:
         self._cleanup_dead_subscribers(dst_bus)
         self._mailboxes.fail_peer(dst_bus)
 
-    def _push(self, message: Messages) -> PushResult:
+    def _push(
+        self, message: Messages, connect_timeout: float = _CONNECT_TIMEOUT
+    ) -> PushResult:
         """Hand a message to its destination. Falsy results mean the message
         definitively could not be delivered — and say why; backpressure drops
         (DROPPED) are truthy: the peer is alive and a caller timeout covers
@@ -615,7 +620,7 @@ class Bus:
                 log.exception(f"bus: failed to encode message: {message}")
                 return PushResult.ENCODE_FAILED
 
-            peer = self._get_peer(message.dst_bus)
+            peer = self._get_peer(message.dst_bus, connect_timeout)
             if peer is None:
                 return PushResult.NO_PEER
 
@@ -651,7 +656,7 @@ class Bus:
                     )
                     return PushResult.SEND_DEAD
 
-    def _get_peer(self, dst_bus: str) -> _Peer | None:
+    def _get_peer(self, dst_bus: str, connect_timeout: float) -> _Peer | None:
         with self._peers_lock:
             peer = self._peers.get(dst_bus)
         if peer is not None:
@@ -665,7 +670,7 @@ class Bus:
         # off the transport thread; the send path itself never evicts
         transport.on_disconnect = lambda: self._schedule_peer_eviction(dst_bus)
         try:
-            transport.connect()
+            transport.connect(connect_timeout)
         except Exception as e:
             # an unreachable peer is an expected condition, not an internal
             # error: no traceback, just the cause
@@ -775,6 +780,10 @@ class Bus:
         dst: str | URL,
         timeout: float = 5.0,
     ) -> None | Pong:
+        """Ask the bus of ``dst`` for the object there. ``timeout`` bounds the
+        whole call, the connection to a new peer included. Without an answer
+        the Pong has ``ok=False``; None means that this bus is shutting down."""
+        deadline = time.monotonic() + timeout
         ping = Protocol.ping(
             src=parse_url(src).url,
             dst=parse_url(dst).url,
@@ -782,12 +791,12 @@ class Bus:
 
         mailbox = self._mailboxes.register(ping.id, ping.dst_bus)
         try:
-            if not self._push(ping):
+            if not self._push(ping, connect_timeout=timeout):
                 # peer is unreachable: don't wait out the timeout
                 return ping.pong(ok=False)
 
             try:
-                response = mailbox.get(timeout=timeout)
+                response = mailbox.get(timeout=max(0.0, deadline - time.monotonic()))
             except queue.Empty:
                 return ping.pong(ok=False)
             if response is None or not isinstance(response, Pong):
@@ -999,6 +1008,9 @@ class Bus:
     ) -> tuple[str | None, Callable[..., Any] | None]:
         return None, None
 
+    def resolve_state(self, object: str) -> str | None:
+        return None
+
     def _route_request(self, request: Request) -> None:
         """Runs inline on the dispatch thread: resolve and route, never
         execute. Resolution is a dict lookup (framework code, microseconds);
@@ -1124,7 +1136,8 @@ class Bus:
             cls, method = self.resolve_request(dst_url.path, "get_location")
             if cls is not None and method is not None:
                 resolved_url = method()
-                pong = message.pong(ok=True, resolved_url=resolved_url)
+                state = self.resolve_state(dst_url.path)
+                pong = message.pong(ok=True, resolved_url=resolved_url, state=state)
                 self._push(pong)
             else:
                 self._push(message.pong(ok=False))

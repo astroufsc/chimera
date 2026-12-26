@@ -7,6 +7,8 @@ from chimera.core.exceptions import (
     ObjectBusyException,
     ObjectNotFoundException,
 )
+from chimera.core.protocol import Pong
+from chimera.core.state import State
 from chimera.core.url import URL, create_url, parse_url, resolve_url
 
 __all__ = ["Proxy", "ProxyMethod"]
@@ -39,6 +41,23 @@ class Proxy:
             raise ObjectNotFoundException(f"could not resolve proxy for {self.__url__}")
 
     def ping(self, timeout: float = 5.0) -> bool:
+        """True if the object exists and its bus answers within ``timeout``
+        seconds. An object whose ``__start__`` failed exists too: use
+        :meth:`ping_state` to tell it from a running one."""
+        return self._pong(timeout).ok
+
+    def ping_state(self, timeout: float = 5.0) -> State | None:
+        """The lifecycle state of the object, or None if it does not exist or
+        its bus does not answer within ``timeout`` seconds.
+
+        ``State.STOPPED`` is an object that did not start yet, failed to
+        start, or was stopped. Unlike a remote ``get_state()``, this has a
+        timeout and never waits for the object, so a busy object answers too.
+        """
+        state = self._pong(timeout).state
+        return State(state) if state is not None else None
+
+    def _pong(self, timeout: float) -> Pong:
         pong = self.__bus__.ping(
             src=self.__proxy_url__, dst=self.__url__, timeout=timeout
         )
@@ -47,7 +66,7 @@ class Proxy:
         resolved = self.__resolved_url__ is not None
         if not resolved and pong.ok and pong.resolved_url:
             self.__resolved_url__ = parse_url(pong.resolved_url)
-        return pong.ok
+        return pong
 
     def get_proxy(self, url: str) -> "Proxy":
         """Returns a Proxy for a resource relative to this Proxy's URL."""

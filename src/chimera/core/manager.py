@@ -72,11 +72,15 @@ class Manager:
     @group Shutdown: wait, shutdown
     """
 
+    # what a ping reports: a manager runs for as long as its bus answers
+    __state__ = State.RUNNING
+
     def __init__(self, bus: Bus, site: Site | None = None):
         log.info("Starting manager.")
 
         self._bus = bus
         self._bus.resolve_request = self._resolve_request
+        self._bus.resolve_state = self._resolve_state
 
         self.site = site
 
@@ -115,6 +119,14 @@ class Manager:
             return resource.path, callable
         except AttributeError:
             return resource.path, None
+
+    def _resolve_state(self, object: str) -> State | None:
+        resource = self.resources.get(object)
+        if not resource:
+            return None
+        # not get_state(): a subclass can override it with states of its own,
+        # or with a method that waits
+        return resource.instance.__state__
 
     def _resolve_location(self, location: str | URL) -> URL:
         """Resolve a possibly-relative location ('/Simple/simple') against

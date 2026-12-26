@@ -21,7 +21,9 @@ class Transport:
 
     def bind(self) -> None: ...
 
-    def connect(self) -> None: ...
+    def connect(self, timeout: float) -> None:
+        """Connect to the peer; raises when it refuses, or when there is no
+        connection after ``timeout`` seconds."""
 
     def close(self) -> None: ...
 
